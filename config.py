@@ -5,10 +5,19 @@ from pathlib import Path
 DATA_ROOT = Path("/root/autodl-tmp/vindr-mammo-a-large-scale-benchmark-dataset-for-computer-aided-detection-and-diagnosis-in-full-field-digital-mammography-1.0.0")
 
 OUTPUT_ROOT = Path("/root/autodl-tmp/VinDr_Mammo_ResNet50/outputs")
+
+# 离线预处理缓存根目录（由 prepare_cache.py 生成，实际使用 CACHE_ROOT/img<IMAGE_SIZE>）
+# 原始 DICOM 约 338GB；缓存约 2-4GB，训练读取快约 100 倍，且便于跨实例迁移。
+CACHE_ROOT = Path("/root/autodl-tmp/vindr_cache")
+
 MODEL_NAME = "custom"  # custom 或 torchvision
 IMAGE_SIZE = 512
 BATCH_SIZE = 8
+# DataLoader 进程数：建议设为可用 CPU 核数（不要超过实际核数，见 nproc / cgroup 配额）
 NUM_WORKERS = 4
+# 缓存后单样本读取很轻，保持 worker 常驻并预取，避免每个 epoch 重启进程与 GPU 空等
+PERSISTENT_WORKERS = True
+PREFETCH_FACTOR = 2
 EPOCHS = 30
 LEARNING_RATE = 1e-4
 WEIGHT_DECAY = 1e-4

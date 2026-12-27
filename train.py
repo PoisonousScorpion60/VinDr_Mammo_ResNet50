@@ -47,10 +47,22 @@ def make_splits(df, validation_ratio, seed):
     return train_df, val_df, official_test
 
 
-def make_loader(df, image_index, shuffle):
-    dataset = VinDrMammoDataset(df, image_index, IMAGE_SIZE)
-    return DataLoader(dataset, batch_size=BATCH_SIZE, shuffle=shuffle,
-                      num_workers=NUM_WORKERS, pin_memory=torch.cuda.is_available())
+def make_loader(df, image_index, shuffle, cache_dir=None, drop_last=False):
+    dataset = VinDrMammoDataset(df, image_index, IMAGE_SIZE, cache_dir=cache_dir)
+    loader_kwargs = {}
+    if NUM_WORKERS > 0:
+        # 常驻 worker 避免每个 epoch 重新 fork；prefetch 让 CPU 提前准备下一批
+        loader_kwargs["persistent_workers"] = bool(PERSISTENT_WORKERS)
+        loader_kwargs["prefetch_factor"] = int(PREFETCH_FACTOR)
+    return DataLoader(
+        dataset,
+        batch_size=BATCH_SIZE,
+        shuffle=shuffle,
+        num_workers=NUM_WORKERS,
+        pin_memory=torch.cuda.is_available(),
+        drop_last=drop_last,
+        **loader_kwargs,
+    )
 
 
 def run_epoch(model, loader, criterion, optimizer, device, scaler=None, train=False):
@@ -88,6 +100,13 @@ def main():
     global BATCH_SIZE, IMAGE_SIZE, NUM_WORKERS
     parser = argparse.ArgumentParser(description="VinDr-Mammo ResNet50 binary classification")
     parser.add_argument("--data-root", type=str, default=str(DATA_ROOT))
+    parser.add_argument(
+        "--cache-dir",
+        type=str,
+        default=None,
+        help="离线预处理缓存目录（prepare_cache.py 生成）；默认 CACHE_ROOT/img<image_size>，"
+             "传入 none 强制直接读取 DICOM",
+    )
 
     parser.add_argument("--output", type=str, default=str(OUTPUT_ROOT))
     parser.add_argument("--model", choices=["custom", "torchvision"], default=MODEL_NAME)
@@ -166,16 +185,41 @@ def main():
     if not matched.all():
         raise RuntimeError(f"有 {int((~matched).sum())} 条 CSV 影像缺少 DICOM 文件。")
 
+    # 解析离线缓存：默认使用 CACHE_ROOT/img<size>；找不到时回退直读 DICOM 并给出提示
+    explicit_cache = args.cache_dir is not None and args.cache_dir.lower() not in {
+        "none", "off", "false"}
+    if args.cache_dir is not None and args.cache_dir.lower() in {"none", "off", "false"}:
+        cache_dir = None
+    else:
+        cache_dir = (Path(args.cache_dir) if args.cache_dir
+                     else CACHE_ROOT / f"img{args.image_size}")
+        if not (cache_dir / "manifest.csv").exists():
+            message = (
+                f"未找到离线缓存 {cache_dir}。建议先运行："
+                f"python prepare_cache.py --image-size {args.image_size} --workers <CPU核数>"
+            )
+            if explicit_cache:
+                raise FileNotFoundError(message)
+            print(f"[缓存] {message}；本次将回退为直接读取 DICOM（CPU 可能成为瓶颈）。")
+            cache_dir = None
+    print("[缓存] 数据源：",
+          f"离线 PNG 缓存 {cache_dir}" if cache_dir else "原始 DICOM（较慢）")
+    args_dict["cache_dir"] = str(cache_dir) if cache_dir else None
+    with open(output_dir / "args.json", "w", encoding="utf-8") as f:
+        json.dump(args_dict, f, ensure_ascii=False, indent=2)
+
     train_df, val_df, test_df = make_splits(df, args.val_ratio, args.seed)
     for name, part in [("train", train_df), ("val", val_df), ("test", test_df)]:
         print(f"{name}: rows={len(part)}, studies={part.study_id.nunique()}, "
               f"labels={part.label.value_counts().sort_index().to_dict()}")
 
-    train_loader = make_loader(train_df, image_index, True)
-    val_loader = make_loader(val_df, image_index, False)
-    test_loader = make_loader(test_df, image_index, False)
+    train_loader = make_loader(train_df, image_index, True, cache_dir, drop_last=True)
+    val_loader = make_loader(val_df, image_index, False, cache_dir)
+    test_loader = make_loader(test_df, image_index, False, cache_dir)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if device.type == "cuda":
+        torch.backends.cudnn.benchmark = True
     print("运行设备：", device)
     if args.model == "custom":
         model = build_custom(num_classes=2, pretrained=args.pretrained)

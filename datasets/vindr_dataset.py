@@ -10,6 +10,9 @@ from PIL import Image
 
 from config import BENIGN_BIRADS, MALIGNANT_BIRADS
 
+IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)[:, None, None]
+IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)[:, None, None]
+
 
 def build_image_index(images_dir):
     """递归扫描影像目录，以 DICOM 文件名（不含扩展名）建立 image_id 索引。"""
@@ -62,57 +65,125 @@ def read_dicom(path):
         raise ImportError("缺少 pydicom，请先安装 requirements.txt 中的依赖。") from exc
 
     ds = pydicom.dcmread(str(path))
-    arr = ds.pixel_array.astype(np.float32)
-    slope = float(getattr(ds, "RescaleSlope", 1.0))
-    intercept = float(getattr(ds, "RescaleIntercept", 0.0))
-    arr = arr * slope + intercept
+    raw = ds.pixel_array
+    arr = raw.astype(np.float32)
+    slope = float(getattr(ds, "RescaleSlope", 1.0) or 1.0)
+    intercept = float(getattr(ds, "RescaleIntercept", 0.0) or 0.0)
+    if slope != 1.0:
+        arr *= slope
+    if intercept != 0.0:
+        arr += intercept
 
     if str(getattr(ds, "PhotometricInterpretation", "")).upper() == "MONOCHROME1":
-        arr = np.max(arr) - arr
+        np.subtract(np.float32(arr.max()), arr, out=arr)
 
     # 排除极端像素值影响，将有效动态范围映射到 0-255
-    finite = np.isfinite(arr)
-    if not finite.any():
-        raise ValueError(f"DICOM 不包含有效像素：{path}")
-    low, high = np.percentile(arr[finite], [0.5, 99.5])
-    if high <= low:
-        low, high = float(np.min(arr[finite])), float(np.max(arr[finite]))
-    if high <= low:
-        arr = np.zeros_like(arr, dtype=np.uint8)
+    finite_mask = None
+    if raw.dtype.kind not in "ui" or not (np.isfinite(slope) and np.isfinite(intercept)):
+        finite_mask = np.isfinite(arr)
+        if not finite_mask.any():
+            raise ValueError(f"DICOM 不包含有效像素：{path}")
+
+    # 百万级像素做规则抽样统计百分位即可，避免全量排序带来的 CPU 开销
+    if finite_mask is not None:
+        values = arr[finite_mask]
+        if values.size > 2_000_000:
+            values = values[:: max(1, values.size // 2_000_000)]
     else:
-        arr = np.clip((arr - low) / (high - low), 0, 1)
-        arr = (arr * 255.0).astype(np.uint8)
+        step = max(1, int(np.sqrt(arr.size / 2_000_000)))
+        values = arr[::step, ::step].ravel()
+
+    low, high = np.percentile(values, [0.5, 99.5])
+    if high <= low:
+        low, high = float(values.min()), float(values.max())
+    if high <= low:
+        arr = np.zeros(arr.shape, dtype=np.uint8)
+    else:
+        np.subtract(arr, low, out=arr)
+        arr /= (high - low)
+        np.clip(arr, 0, 1, out=arr)
+        arr *= 255.0
+        arr = arr.astype(np.uint8)
     return Image.fromarray(arr, mode="L")
 
 
 class VinDrMammoDataset(Dataset):
-    def __init__(self, dataframe, image_index, image_size=512):
+    """支持两种数据源：离线 PNG 缓存（推荐）或直接读取原始 DICOM。"""
+
+    def __init__(self, dataframe, image_index=None, image_size=512, cache_dir=None):
         self.df = dataframe.reset_index(drop=True)
-        self.image_index = image_index
+        self.image_index = image_index or {}
         self.image_size = int(image_size)
-        missing = [x for x in self.df["image_id"].astype(str) if x not in image_index]
+        self.cache_dir = Path(cache_dir) if cache_dir else None
+        self.image_ids = self.df["image_id"].astype(str).tolist()
+        self.labels = self.df["label"].astype(int).tolist()
+
+        if self.cache_dir is not None:
+            self.paths = self._resolve_cache_paths(self.image_ids)
+        else:
+            missing = [x for x in self.image_ids if x not in self.image_index]
+            if missing:
+                sample = missing[:10]
+                raise FileNotFoundError(
+                    f"CSV 中有 {len(missing)} 条影像无法在 images/ 中匹配。"
+                    f"示例 image_id：{sample}。请确认使用完整 images 文件夹。"
+                )
+            self.paths = [self.image_index[x] for x in self.image_ids]
+        self.using_cache = self.cache_dir is not None
+
+    def _resolve_cache_paths(self, image_ids):
+        """优先按 manifest.csv 定位缓存文件，缺失时回退到默认命名规则。"""
+        path_map = {}
+        manifest_path = self.cache_dir / "manifest.csv"
+        if manifest_path.exists():
+            manifest = pd.read_csv(manifest_path, dtype={"image_id": str})
+            for image_id, rel in zip(manifest["image_id"], manifest["cache_file"]):
+                path_map[str(image_id)] = self.cache_dir / str(rel)
+        paths, missing = [], []
+        for image_id in image_ids:
+            path = path_map.get(image_id)
+            if path is None:
+                candidate = self.cache_dir / "images" / f"{image_id}.png"
+                if candidate.exists():
+                    path = candidate
+            if path is None or not path.exists():
+                missing.append(image_id)
+            else:
+                paths.append(path)
         if missing:
-            sample = missing[:10]
             raise FileNotFoundError(
-                f"CSV 中有 {len(missing)} 条影像无法在 images/ 中匹配。"
-                f"示例 image_id：{sample}。请确认使用完整 images 文件夹。"
+                f"离线缓存 {self.cache_dir} 缺少 {len(missing)} 张影像，"
+                f"示例：{missing[:10]}。请重新运行 prepare_cache.py，"
+                "或使用 --cache-dir none 回退到直接读取 DICOM。"
             )
+        return paths
 
     def __len__(self):
-        return len(self.df)
+        return len(self.image_ids)
 
     def __getitem__(self, index):
-        row = self.df.iloc[index]
-        image_id = str(row["image_id"])
-        image = read_dicom(self.image_index[image_id])
-        # 统一尺寸后转为 3 通道，以兼容 ResNet50 的标准输入层
-        image = image.resize((self.image_size, self.image_size), Image.Resampling.LANCZOS)
-        array = np.asarray(image, dtype=np.float32) / 255.0
+        image_id = self.image_ids[index]
+        label = self.labels[index]
+        path = self.paths[index]
+        if self.using_cache:
+            # 缓存已是目标尺寸的灰度 PNG，直接解码即可
+            with Image.open(path) as image:
+                if image.mode != "L":
+                    image = image.convert("L")
+                if image.size != (self.image_size, self.image_size):
+                    image = image.resize((self.image_size, self.image_size),
+                                         Image.Resampling.LANCZOS)
+                array = np.asarray(image, dtype=np.float32) / 255.0
+        else:
+            image = read_dicom(path)
+            # 统一尺寸后转为 3 通道，以兼容 ResNet50 的标准输入层
+            image = image.resize((self.image_size, self.image_size),
+                                 Image.Resampling.LANCZOS)
+            array = np.asarray(image, dtype=np.float32) / 255.0
+
         array = np.repeat(array[None, :, :], 3, axis=0)
         # 使用 ImageNet 均值/方差进行标准化；灰度图复制为三通道
-        mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)[:, None, None]
-        std = np.array([0.229, 0.224, 0.225], dtype=np.float32)[:, None, None]
-        array = (array - mean) / std
-        x = torch.from_numpy(array.copy()).float()
-        y = torch.tensor(int(row["label"]), dtype=torch.long)
+        array = (array - IMAGENET_MEAN) / IMAGENET_STD
+        x = torch.from_numpy(np.ascontiguousarray(array, dtype=np.float32))
+        y = torch.tensor(label, dtype=torch.long)
         return x, y, image_id
