@@ -106,7 +106,7 @@ class VinDrMammoDataset(Dataset):
         image_id = str(row["image_id"])
         image = read_dicom(self.image_index[image_id])
         # 统一尺寸后转为 3 通道，以兼容 ResNet50 的标准输入层
-        image = image.resize((self.image_size, self.image_size), Image.Resampling.BILINEAR)
+        image = image.resize((self.image_size, self.image_size), Image.Resampling.LANCZOS)
         array = np.asarray(image, dtype=np.float32) / 255.0
         array = np.repeat(array[None, :, :], 3, axis=0)
         # 使用 ImageNet 均值/方差进行标准化；灰度图复制为三通道
