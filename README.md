@@ -1,0 +1,108 @@
+# VinDr-Mammo ResNet50 二分类实验
+
+本项目针对 VinDr-Mammo 的乳腺级别 BI-RADS 标签进行单张 DICOM 影像二分类，提供自定义 ResNet50 与 torchvision ResNet50 两种实现。
+
+## 1. 标签定义
+
+- BI-RADS 1、2、3：0（良性）
+- BI-RADS 4、5：1（恶性）
+- BI-RADS 0 及其他无法映射的值：排除
+
+这是本项目预先定义的实验标签映射，不代表病理确诊结果。BI-RADS 是影像学评估类别。
+
+## 2. 数据目录
+
+将完整数据集解压到 AutoDL，例如：
+
+```text
+/root/autodl-tmp/vindr-mammo-a-large-scale-benchmark-dataset-for-computer-aided-detection-and-diagnosis-in-full-field-digital-mammography-1.0.0/
+├── metadata.csv
+├── breast-level_annotations.csv
+├── finding_annotations.csv
+├── images/
+│   ├── <study 或其他子目录>/
+│   │   ├── <image_id>.dicom
+│   │   └── ...
+└── LICENSE.txt
+```
+
+程序递归扫描 `images/`，通过 DICOM 文件名（去掉扩展名）与 `breast-level_annotations.csv` 的 `image_id` 匹配。不会假设固定的影像子文件夹名称。
+
+## 3. 环境安装（AutoDL）
+
+建议选择带 NVIDIA GPU 的 PyTorch 镜像。进入项目目录后：
+
+```bash
+conda create -n vindr_resnet python=3.10 -y
+conda activate vindr_resnet
+pip install -r requirements.txt
+```
+
+若 PyTorch/CUDA 与 AutoDL 镜像不匹配，请按 AutoDL 当前镜像对应的 PyTorch/CUDA 版本安装 torch 和 torchvision，再安装其余依赖。
+
+## 4. 修改数据路径
+
+打开 `config.py`，将 `DATA_ROOT` 改为完整数据集根目录。也可以在启动时通过 `--data-root` 指定。
+
+## 5. 启动训练
+
+自定义 ResNet50：
+
+```bash
+python train.py --model custom --epochs 30 --batch-size 8 --image-size 512 --workers 4
+```
+
+torchvision ResNet50：
+
+```bash
+python train.py --model torchvision --epochs 30 --batch-size 8 --image-size 512 --workers 4
+```
+
+显存不足时可将 batch size 调低，例如 `--batch-size 2`。需要 ImageNet 预训练权重时，在 torchvision 版本命令后增加 `--pretrained`。自定义版本目前不支持自动加载预训练权重。
+
+## 6. 数据划分与防泄漏
+
+程序保留 CSV 官方 `test` 集；只在官方 `training` 集中使用 `GroupShuffleSplit`，以 `study_id` 为分组划分训练集和验证集。程序会检查三者 study_id 是否交叉。这样可避免同一检查中的影像进入不同集合。
+
+注意：官方划分字段为 `training` 和 `test`，不是 `train` 和 `validation`。验证集由官方 training 部分内部划分得到。
+
+## 7. 影像预处理
+
+- 使用 pydicom 读取 DICOM 像素。
+- 根据 RescaleSlope/RescaleIntercept 做线性变换。
+- 对 MONOCHROME1 进行灰度反转。
+- 使用 0.5% 和 99.5% 分位数进行强度截断与归一化。
+- Resize 到指定正方形尺寸，默认 512×512。
+- 单通道灰度复制为 3 通道，并按 ImageNet 均值方差标准化。
+
+本项目是基础基线实现；正式研究可进一步比较保留长宽比、胸壁方向处理、乳房区域裁剪、CLAHE、不同输入分辨率等预处理策略。
+
+## 8. 类别不平衡
+
+训练时根据训练集类别频数计算 CrossEntropyLoss 类别权重。报告结果时不要只看 Accuracy，应同时关注 Sensitivity、Specificity、F1 和 ROC-AUC。
+
+## 9. 输出文件
+
+每种模型分别保存在 `outputs/<model>/`：
+
+- `best_model.pth`：验证集 AUC 最优权重
+- `test_metrics.json`：测试集评价指标
+- `test_predictions.csv`：测试集标签与恶性概率
+- `history.json`：训练/验证损失记录
+- `loss_curve.png`
+- `confusion_matrix.png`
+- `roc_curve.png`
+
+## 10. 重要限制与注意事项
+
+1. 上传的样例 ZIP 只包含一个目录下的 4 张 DICOM，不足以正式训练。程序扫描影像数少于 1000 或匹配率低于 95% 时会主动停止；并且要求有效标注记录全部匹配。
+2. 当前实现按单张影像进行分类，同一乳房的 CC/MLO 视图分别作为样本，不是四视图融合模型。
+3. BI-RADS 4/5 被合并为“恶性风险组”是实验操作定义，不能表述为所有样本均经病理证实恶性。
+4. 数据集使用前应遵守原始数据集许可协议及访问条件。
+5. 医学影像模型的结果仅用于科研实验，不用于临床诊断或治疗决策。
+6. 两个模型的随机初始化不同；比较时应固定随机种子，并建议多次重复实验报告均值和标准差。
+7. 当前版本不包含外部独立验证集，也没有实现患者级临床决策或多视图融合。
+
+## 11. 复现实验建议
+
+先用完整数据进行小规模 smoke test（例如 1 个 epoch、较小 batch size），确认 DICOM 解码、路径匹配、GPU、保存和评价流程无误；再启动正式训练。自定义网络与 torchvision 网络应保持相同的数据划分、图像尺寸、训练轮数、优化器和评价标准。
