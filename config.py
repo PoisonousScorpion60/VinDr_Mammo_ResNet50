@@ -26,6 +26,11 @@ RANDOM_SEED = 42
 USE_PRETRAINED = False
 USE_AMP = True
 EARLY_STOPPING_PATIENCE = 8
+# 训练集在线数据增强（仅 train loader 生效）
+AUGMENT = True
+# 冻结主干，仅训练分类头；以及主干相对分类头的学习率倍率（分组学习率）
+FREEZE_BACKBONE = False
+BACKBONE_LR_RATIO = 0.1
 
 # 二分类标签定义
 BENIGN_BIRADS = {"BI-RADS 1", "BI-RADS 2", "BI-RADS 3"}

@@ -1,4 +1,5 @@
 import os
+import random
 from pathlib import Path
 from collections import Counter
 
@@ -110,11 +111,13 @@ def read_dicom(path):
 class VinDrMammoDataset(Dataset):
     """支持两种数据源：离线 PNG 缓存（推荐）或直接读取原始 DICOM。"""
 
-    def __init__(self, dataframe, image_index=None, image_size=512, cache_dir=None):
+    def __init__(self, dataframe, image_index=None, image_size=512, cache_dir=None,
+                 augment=False):
         self.df = dataframe.reset_index(drop=True)
         self.image_index = image_index or {}
         self.image_size = int(image_size)
         self.cache_dir = Path(cache_dir) if cache_dir else None
+        self.augment = bool(augment)
         self.image_ids = self.df["image_id"].astype(str).tolist()
         self.labels = self.df["label"].astype(int).tolist()
 
@@ -158,6 +161,29 @@ class VinDrMammoDataset(Dataset):
             )
         return paths
 
+    def _augment_image(self, image):
+        """训练集在线数据增强：水平翻转、小角度旋转、随机缩放裁剪、亮度对比度扰动。"""
+        if random.random() < 0.5:
+            image = image.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+        if random.random() < 0.5:
+            angle = random.uniform(-10.0, 10.0)
+            image = image.rotate(angle, resample=Image.Resampling.BILINEAR,
+                                 fillcolor=0)
+        if random.random() < 0.5:
+            scale = random.uniform(0.85, 1.0)
+            crop_size = max(1, int(round(self.image_size * scale)))
+            left = random.randint(0, self.image_size - crop_size)
+            top = random.randint(0, self.image_size - crop_size)
+            image = image.crop((left, top, left + crop_size, top + crop_size))
+            image = image.resize((self.image_size, self.image_size),
+                                 Image.Resampling.BILINEAR)
+        array = np.asarray(image, dtype=np.float32) / 255.0
+        if random.random() < 0.5:
+            contrast = random.uniform(0.9, 1.1)
+            brightness = random.uniform(-0.05, 0.05)
+            array = np.clip(array * contrast + brightness, 0.0, 1.0)
+        return array
+
     def __len__(self):
         return len(self.image_ids)
 
@@ -173,13 +199,19 @@ class VinDrMammoDataset(Dataset):
                 if image.size != (self.image_size, self.image_size):
                     image = image.resize((self.image_size, self.image_size),
                                          Image.Resampling.LANCZOS)
-                array = np.asarray(image, dtype=np.float32) / 255.0
+                if self.augment:
+                    array = self._augment_image(image)
+                else:
+                    array = np.asarray(image, dtype=np.float32) / 255.0
         else:
             image = read_dicom(path)
             # 统一尺寸后转为 3 通道，以兼容 ResNet50 的标准输入层
             image = image.resize((self.image_size, self.image_size),
                                  Image.Resampling.LANCZOS)
-            array = np.asarray(image, dtype=np.float32) / 255.0
+            if self.augment:
+                array = self._augment_image(image)
+            else:
+                array = np.asarray(image, dtype=np.float32) / 255.0
 
         array = np.repeat(array[None, :, :], 3, axis=0)
         # 使用 ImageNet 均值/方差进行标准化；灰度图复制为三通道

@@ -1,6 +1,26 @@
 import numpy as np
 from sklearn.metrics import (accuracy_score, precision_score, recall_score,
-                             f1_score, roc_auc_score, confusion_matrix)
+                             f1_score, roc_auc_score, confusion_matrix,
+                             roc_curve)
+
+
+def select_threshold(y_true, y_prob):
+    """在验证集上按 Youden's J（sensitivity + specificity - 1）选择最佳阈值。"""
+    y_true = np.asarray(y_true, dtype=int)
+    y_prob = np.asarray(y_prob, dtype=float)
+    if len(np.unique(y_true)) < 2:
+        return 0.5
+    fpr, tpr, thresholds = roc_curve(y_true, y_prob)
+    j = tpr - fpr
+    finite = np.isfinite(thresholds)
+    if not finite.any():
+        return 0.5
+    # 排除 inf 阈值后取 J 最大处
+    best_idx = int(np.argmax(np.where(finite, j, -np.inf)))
+    threshold = float(thresholds[best_idx])
+    if not np.isfinite(threshold) or threshold <= 0.0 or threshold >= 1.0:
+        return 0.5
+    return threshold
 
 
 def calculate_metrics(y_true, y_prob, threshold=0.5):
