@@ -10,3 +10,6 @@ outputs/
 # 离线预处理缓存（体积大，可由 prepare_cache.py 重新生成）
 vindr_cache/
 *.png
+
+# 每一次训练的日志
+train.log
