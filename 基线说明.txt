@@ -1,0 +1,82 @@
+Ran terminal command:  cd /root/autodl-tmp/VinDr_Mammo_ResNet50 && ls -dt outputs/torchvision/*/ | head -5 && ls -t outputs/torchvision/*/test_metrics.json | head -3
+
+Ran terminal command:  cd /root/autodl-tmp/VinDr_Mammo_ResNet50 && python - <<'PY'
+import json
+from pathlib import Path
+runs = [
+ ("wd1e-4 base", "img512_bs64_wo12_pw1_pf2_ep30_lr0.0001_wd0.0001_val0.1_seed42_pre1_amp1_pat8_aug1_frz0_blr0.1"),
+ ("wd1e-3", "img512_bs64_wo12_pw1_pf2_ep30_lr0.0001_wd0.001_val0.1_seed42_pre1_amp1_pat8_aug1_frz0_blr0.1"),
+ ("wd1e-2", "img512_bs64_wo12_pw1_pf2_ep30_lr0.0001_wd0.01_val0.1_seed42_pre1_amp1_pat8_aug1_frz0_blr0.1"),
+ ("wd1e-2 frz1", "img512_bs64_wo12_pw1_pf2_ep30_lr0.0001_wd0.01_val0.1_seed42_pre1_amp1_pat8_aug1_frz1_blr0.1"),
+]
+for name, d in runs:
+    p = Path("outputs/torchvision")/d
+    if not (p/"test_metrics.json").exists():
+        print(name, "NO RESULT"); continue
+    m = json.load(open(p/"test_metrics.json"))
+    h = json.load(open(p/"history.json"))
+    a = json.load(open(p/"args.json"))
+    print(f"{name:12s} auc={m['auc']:.4f} acc={m['accuracy']:.4f} sens={m['sensitivity']:.4f} spec={m['specificity']:.4f} f1={m['f1']:.4f} thr={m['threshold']:.3f} best_ep={m['best_epoch']} epochs={len(h['train_loss'])} cm={m['confusion_matrix']}")
+    print(f"   wd={a['weight_decay']} frz={a['freeze_backbone']} blr={a['backbone_lr_ratio']} | train_loss {h['train_loss'][0]:.3f}->{h['train_loss'][-1]:.3f} min_val_loss={min(h['val_loss']):.3f}@{h['val_loss'].index(min(h['val_loss']))+1} last_val={h['val_loss'][-1]:.3f}")
+PY
+
+Ran terminal command:  cd /root/autodl-tmp/VinDr_Mammo_ResNet50 && python - <<'PY'
+import json
+from pathlib import Path
+for name in ["img512_bs64_wo12_pw1_pf2_ep30_lr0.0001_wd0.01_val0.1_seed42_pre1_amp1_pat8_aug1_frz0_blr0.1",
+             "img512_bs64_wo12_pw1_pf2_ep30_lr0.0001_wd0.001_val0.1_seed42_pre1_amp1_pat8_aug1_frz0_blr0.1"]:
+    h=json.load(open(Path("outputs/torchvision")/name/"history.json"))
+    print(name.split("wd")[1][:8])
+    print(" train:", [round(x,3) for x in h["train_loss"]])
+    print(" val  :", [round(x,3) for x in h["val_loss"]])
+PY
+
+Ran terminal command:  cd /root/autodl-tmp/VinDr_Mammo_ResNet50 && python - <<'PY'
+import pandas as pd, numpy as np
+from sklearn.metrics import roc_curve
+d="outputs/torchvision/img512_bs64_wo12_pw1_pf2_ep30_lr0.0001_wd0.01_val0.1_seed42_pre1_amp1_pat8_aug1_frz0_blr0.1/test_predictions.csv"
+df=pd.read_csv(d); y=df.label.values; p=df.malignant_probability.values
+fpr,tpr,thr=roc_curve(y,p)
+print("prob mean", p.mean().round(3), "median", np.median(p).round(3))
+for target in (0.7,0.75,0.8,0.85,0.9):
+    i=np.argmax(tpr>=target)
+    print(f"sens>={target}: thr={thr[i]:.3f} sens={tpr[i]:.3f} spec={1-fpr[i]:.3f}")
+PY
+
+看了你新跑的三个实验，结果有明显结论：
+
+## 汇总（官方 test，198 例恶性）
+
+| 实验 | AUC | Acc | Sens | Spec | F1 | 阈值 | best_ep | 总 ep |
+|---|---|---|---|---|---|---|---|---|
+| 基线 wd=1e-4 | 0.7701 | 0.628 | 0.737 | 0.622 | 0.164 | 0.193 | 20 | 28 |
+| **wd=1e-2** | **0.7795** | **0.880** | 0.485 | **0.901** | **0.286** | **0.489** | 9 | 17 |
+| wd=1e-3 | 0.7547 | 0.744 | 0.601 | 0.751 | 0.188 | 0.420 | 6 | 14 |
+| wd=1e-2 + 冻结主干 | 0.6477 | 0.635 | 0.566 | 0.638 | 0.133 | 0.466 | 5 | 13 |
+
+混淆矩阵（`[[TP,FN],[FP,TN]]`）：
+- wd=1e-2：`[[96, 102], [377, 3425]]`
+- 基线：`[[146, 52], [1437, 2365]]`
+- 冻结主干：`[[112, 86], [1376, 2426]]`
+
+## 解读
+
+1. **wd=1e-2 是当前最好的结果**：AUC 略升到 0.7795，准确率、特异度、F1 大幅改善，且阈值从 0.193 回到 0.489（概率校准明显变好）。训练曲线也更健康：`val_loss` 最低 0.587@6，最高只到 0.66，过拟合被有效压制。
+2. **敏感度下降不代表模型变差**：基线是低阈值（0.193）换来的高召回，代价是 1437 个假阳性。wd=1e-2 的 AUC 更高，意味着在同等敏感度下特异度更好。但从测试集 ROC 看工作点（仅供参考，不能在 test 上选阈值）：
+   - sens≈0.80 → thr≈0.23，spec≈0.565
+   - sens≈0.85 → thr≈0.22，spec≈0.527
+   实际阈值应在验证集/OOF 上按目标敏感度选定。
+3. **wd=1e-3 不如 1e-4 和 1e-2**，属于噪声区间内的波动；wd=1e-2 的收益比较扎实。
+4. **冻结主干明显不行**（AUC 0.648）：预训练特征需要微调，`freeze_backbone` 不适合最终模型，只能作为快速基线。
+5. **需要警惕**：验证集只有 76 个恶性，单次划分导致阈值和 AUC 方差很大；且你现在用官方 test 反复比较方案，已经存在测试集过拟合风险。AUC 0.77~0.78 之间 0.01 的差异基本无法区分。
+
+## 建议下一步
+
+1. **把 wd=1e-2 + aug + backbone_lr_ratio=0.1 定为新基线**，加 `--exp-tag wd1e2` 固定。
+2. 在它基础上一次只动一个：
+   - `--weight-decay 3e-2` 或 `5e-2`（看是否还能提升校准，注意别欠拟合）；
+   - `--backbone-lr-ratio 0.05`（和 wd=1e-2 组合，看能否进一步降过拟合）。
+3. **最推荐的改进是验证稳定性**：实现按 `study_id` 的 5 折 GroupKFold，用 OOF AUC 和 OOF 预测选阈值；否则现在的超参比较很可能只是在拟合这 76 个验证样本。test 只在最终方案确定后看一次。
+4. 若临床目标定在“高敏感度筛查”，可以在 OOF 上按 **sens ≥ 0.85/0.90** 选阈值，再报告对应特异度和 PPV；这比 Youden J 更符合筛查场景。
+
+需要的话我可以帮你：① 加 5 折 GroupKFold 训练模式（每折输出 OOF 预测、统一算 AUC/阈值）；② 把阈值选择策略改成“目标敏感度”参数（如 `--target-sensitivity 0.85`）；③ 加 cosine 调度 / label smoothing。先做哪一个？
