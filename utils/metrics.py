@@ -27,8 +27,10 @@ def calculate_metrics(y_true, y_prob, threshold=0.5):
     y_true = np.asarray(y_true, dtype=int)
     y_prob = np.asarray(y_prob, dtype=float)
     y_pred = (y_prob >= threshold).astype(int)
-    cm = confusion_matrix(y_true, y_pred, labels=[0, 1])
-    tn, fp, fn, tp = cm.ravel()
+    # 统一布局：行=真实标签（恶性在前），列=预测标签（恶性在前），即
+    # [[TP, FN], [FP, TN]]，与评估表一致
+    cm = confusion_matrix(y_true, y_pred, labels=[1, 0])
+    tp, fn, fp, tn = cm.ravel()
     specificity = tn / (tn + fp) if (tn + fp) else 0.0
     sensitivity = tp / (tp + fn) if (tp + fn) else 0.0
     try:

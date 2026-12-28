@@ -23,9 +23,14 @@ def save_evaluation(y_true, y_prob, output_dir, threshold=0.5):
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     y_pred = (np.asarray(y_prob) >= threshold).astype(int)
-    cm = confusion_matrix(y_true, y_pred, labels=[0, 1])
-    disp = ConfusionMatrixDisplay(cm, display_labels=["Benign", "Malignant"])
+    # 行=真实标签，列=预测标签，恶性在前：[[TP, FN], [FP, TN]]
+    cm = confusion_matrix(y_true, y_pred, labels=[1, 0])
+    disp = ConfusionMatrixDisplay(cm, display_labels=["Malignant", "Benign"])
     disp.plot(values_format="d")
+    disp.ax_.set_xlabel("Predicted label")
+    disp.ax_.set_ylabel("True label")
+    for text, tag in zip(disp.text_.ravel(), ["TP", "FN", "FP", "TN"]):
+        text.set_text(f"{text.get_text()}\n({tag})")
     plt.tight_layout()
     plt.savefig(output_dir / "confusion_matrix.png", dpi=200)
     plt.close()
