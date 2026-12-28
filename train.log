@@ -1,0 +1,10 @@
+========== VinDr-Mammo 数据检查 ==========
+Traceback (most recent call last):
+  File "/root/autodl-tmp/VinDr_Mammo_ResNet50/train.py", line 343, in <module>
+    main()
+  File "/root/autodl-tmp/VinDr_Mammo_ResNet50/train.py", line 169, in main
+    df = load_annotations(data_root)
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/root/autodl-tmp/VinDr_Mammo_ResNet50/datasets/vindr_dataset.py", line 46, in load_annotations
+    raise FileNotFoundError(f"缺少标注文件：{csv_path}")
+FileNotFoundError: 缺少标注文件：/root/autodl-tmp/vindr-mammo-a-large-scale-benchmark-dataset-for-computer-aided-detection-and-diagnosis-in-full-field-digital-mammography-1.0.0/breast-level_annotations.csv

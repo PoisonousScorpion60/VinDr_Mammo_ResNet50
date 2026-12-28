@@ -166,26 +166,7 @@ def main():
         json.dump(args_dict, f, ensure_ascii=False, indent=2)
 
     print("========== VinDr-Mammo 数据检查 ==========")
-    df = load_annotations(data_root)
-    print("标签分布：", df["label"].value_counts().sort_index().to_dict())
-    print("study 数量：", df["study_id"].nunique())
-    print("CSV 影像记录：", len(df))
-
-    image_index = build_image_index(data_root / "images")
-    print("实际扫描到的 DICOM 数量：", len(image_index))
-    matched = df["image_id"].astype(str).isin(image_index)
-    print(f"CSV 匹配率：{matched.sum()}/{len(df)} ({matched.mean():.2%})")
-    if len(image_index) < 1000 or matched.mean() < 0.95:
-        raise RuntimeError(
-            "当前影像数量或 CSV 匹配率不足，拒绝启动正式训练。"
-            "请确认 AutoDL 上使用的是完整 images/ 目录，而不是样例影像目录。"
-        )
-
-    # 不允许静默丢弃缺失文件；完整数据必须逐条匹配
-    if not matched.all():
-        raise RuntimeError(f"有 {int((~matched).sum())} 条 CSV 影像缺少 DICOM 文件。")
-
-    # 解析离线缓存：默认使用 CACHE_ROOT/img<size>；找不到时回退直读 DICOM 并给出提示
+    # 先解析离线缓存：默认使用 CACHE_ROOT/img<size>；找不到时回退直读 DICOM 并给出提示
     explicit_cache = args.cache_dir is not None and args.cache_dir.lower() not in {
         "none", "off", "false"}
     if args.cache_dir is not None and args.cache_dir.lower() in {"none", "off", "false"}:
@@ -207,6 +188,36 @@ def main():
     args_dict["cache_dir"] = str(cache_dir) if cache_dir else None
     with open(output_dir / "args.json", "w", encoding="utf-8") as f:
         json.dump(args_dict, f, ensure_ascii=False, indent=2)
+
+    if cache_dir is not None:
+        # 仅使用离线缓存：直接从 manifest.csv 读取标签与划分，跳过原始 CSV/DICOM 校验
+        manifest_path = cache_dir / "manifest.csv"
+        df = pd.read_csv(manifest_path, dtype={"image_id": str})
+        required = {"study_id", "image_id", "label", "split", "cache_file"}
+        missing_cols = required - set(df.columns)
+        if missing_cols:
+            raise ValueError(f"缓存 manifest 缺少必要列：{sorted(missing_cols)}")
+        df["label"] = df["label"].astype(int)
+        image_index = {}
+        print("[缓存] 使用 manifest.csv 作为标签来源，已跳过原始 DICOM 目录校验")
+    else:
+        df = load_annotations(data_root)
+        image_index = build_image_index(data_root / "images")
+        print("实际扫描到的 DICOM 数量：", len(image_index))
+        matched = df["image_id"].astype(str).isin(image_index)
+        print(f"CSV 匹配率：{matched.sum()}/{len(df)} ({matched.mean():.2%})")
+        if len(image_index) < 1000 or matched.mean() < 0.95:
+            raise RuntimeError(
+                "当前影像数量或 CSV 匹配率不足，拒绝启动正式训练。"
+                "请确认 AutoDL 上使用的是完整 images/ 目录，而不是样例影像目录。"
+            )
+        # 不允许静默丢弃缺失文件；完整数据必须逐条匹配
+        if not matched.all():
+            raise RuntimeError(f"有 {int((~matched).sum())} 条 CSV 影像缺少 DICOM 文件。")
+
+    print("标签分布：", df["label"].value_counts().sort_index().to_dict())
+    print("study 数量：", df["study_id"].nunique())
+    print("CSV 影像记录：", len(df))
 
     train_df, val_df, test_df = make_splits(df, args.val_ratio, args.seed)
     for name, part in [("train", train_df), ("val", val_df), ("test", test_df)]:
