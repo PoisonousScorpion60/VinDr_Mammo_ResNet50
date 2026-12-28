@@ -15,7 +15,7 @@ from config import *
 from datasets.vindr_dataset import build_image_index, load_annotations, VinDrMammoDataset
 from models.resnet50_custom import build_model as build_custom
 from models.resnet50_torchvision import build_model as build_torchvision
-from utils.metrics import calculate_metrics
+from utils.metrics import calculate_metrics, select_threshold
 from utils.visualization import save_curves, save_evaluation
 from utils.timing import TrainingTimer, format_seconds, run_epoch_timed
 
@@ -47,13 +47,19 @@ def make_splits(df, validation_ratio, seed):
     return train_df, val_df, official_test
 
 
-def make_loader(df, image_index, shuffle, cache_dir=None, drop_last=False):
-    dataset = VinDrMammoDataset(df, image_index, IMAGE_SIZE, cache_dir=cache_dir)
+def make_loader(df, image_index, shuffle, cache_dir=None, drop_last=False,
+                augment=False, persistent_workers=None, prefetch_factor=None):
+    dataset = VinDrMammoDataset(df, image_index, IMAGE_SIZE, cache_dir=cache_dir,
+                                augment=augment)
+    if persistent_workers is None:
+        persistent_workers = PERSISTENT_WORKERS
+    if prefetch_factor is None:
+        prefetch_factor = PREFETCH_FACTOR
     loader_kwargs = {}
     if NUM_WORKERS > 0:
         # 常驻 worker 避免每个 epoch 重新 fork；prefetch 让 CPU 提前准备下一批
-        loader_kwargs["persistent_workers"] = bool(PERSISTENT_WORKERS)
-        loader_kwargs["prefetch_factor"] = int(PREFETCH_FACTOR)
+        loader_kwargs["persistent_workers"] = bool(persistent_workers)
+        loader_kwargs["prefetch_factor"] = int(prefetch_factor)
     return DataLoader(
         dataset,
         batch_size=BATCH_SIZE,
@@ -113,6 +119,18 @@ def main():
     parser.add_argument("--image-size", type=int, default=IMAGE_SIZE)
     parser.add_argument("--batch-size", type=int, default=BATCH_SIZE)
     parser.add_argument("--workers", type=int, default=NUM_WORKERS)
+    parser.add_argument(
+        "--persistent-workers",
+        action=argparse.BooleanOptionalAction,
+        default=PERSISTENT_WORKERS,
+        help="保持 DataLoader worker 常驻，避免每个 epoch 重新 fork",
+    )
+    parser.add_argument(
+        "--prefetch-factor",
+        type=int,
+        default=PREFETCH_FACTOR,
+        help="每个 worker 预取的批次数（仅 workers > 0 生效）",
+    )
     parser.add_argument("--epochs", type=int, default=EPOCHS)
     parser.add_argument("--lr", type=float, default=LEARNING_RATE)
     parser.add_argument("--weight-decay", type=float, default=WEIGHT_DECAY)
@@ -130,6 +148,24 @@ def main():
     )
     parser.add_argument("--patience", type=int, default=EARLY_STOPPING_PATIENCE)
     parser.add_argument(
+        "--augment",
+        action=argparse.BooleanOptionalAction,
+        default=AUGMENT,
+        help="训练集是否启用在线数据增强",
+    )
+    parser.add_argument(
+        "--freeze-backbone",
+        action=argparse.BooleanOptionalAction,
+        default=FREEZE_BACKBONE,
+        help="冻结除 fc 分类头外的主干参数",
+    )
+    parser.add_argument(
+        "--backbone-lr-ratio",
+        type=float,
+        default=BACKBONE_LR_RATIO,
+        help="主干学习率相对 --lr 的倍率（分组学习率），1.0 表示与分类头相同",
+    )
+    parser.add_argument(
         "--exp-tag",
         type=str,
         default="",
@@ -145,6 +181,8 @@ def main():
         f"img{args.image_size}"
         f"_bs{args.batch_size}"
         f"_wo{args.workers}"
+        f"_pw{int(args.persistent_workers)}"
+        f"_pf{args.prefetch_factor}"
         f"_ep{args.epochs}"
         f"_lr{args.lr:g}"
         f"_wd{args.weight_decay:g}"
@@ -153,6 +191,9 @@ def main():
         f"_pre{int(args.pretrained)}"
         f"_amp{int(args.amp)}"
         f"_pat{args.patience}"
+        f"_aug{int(args.augment)}"
+        f"_frz{int(args.freeze_backbone)}"
+        f"_blr{args.backbone_lr_ratio:g}"
     )
     if args.exp_tag:
         run_name = f"{run_name}_{args.exp_tag}"
@@ -224,9 +265,15 @@ def main():
         print(f"{name}: rows={len(part)}, studies={part.study_id.nunique()}, "
               f"labels={part.label.value_counts().sort_index().to_dict()}")
 
-    train_loader = make_loader(train_df, image_index, True, cache_dir, drop_last=True)
-    val_loader = make_loader(val_df, image_index, False, cache_dir)
-    test_loader = make_loader(test_df, image_index, False, cache_dir)
+    loader_extra = {
+        "persistent_workers": args.persistent_workers,
+        "prefetch_factor": args.prefetch_factor,
+    }
+    train_loader = make_loader(train_df, image_index, True, cache_dir,
+                               drop_last=True, augment=args.augment,
+                               **loader_extra)
+    val_loader = make_loader(val_df, image_index, False, cache_dir, **loader_extra)
+    test_loader = make_loader(test_df, image_index, False, cache_dir, **loader_extra)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     if device.type == "cuda":
@@ -245,7 +292,36 @@ def main():
     class_weights = len(train_df) / (2.0 * counts)
     criterion = nn.CrossEntropyLoss(
         weight=torch.tensor(class_weights, dtype=torch.float32, device=device))
-    optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr,
+    if args.freeze_backbone:
+        frozen = 0
+        for name, param in model.named_parameters():
+            if not name.startswith("fc."):
+                param.requires_grad = False
+                frozen += 1
+        print(f"[优化] 已冻结主干参数：{frozen} 个参数张量，仅训练 fc 分类头")
+
+    head_params, backbone_params = [], []
+    for name, param in model.named_parameters():
+        if not param.requires_grad:
+            continue
+        if name.startswith("fc."):
+            head_params.append(param)
+        else:
+            backbone_params.append(param)
+    param_groups = []
+    if head_params:
+        param_groups.append({"params": head_params, "lr": args.lr})
+    if backbone_params:
+        param_groups.append({
+            "params": backbone_params,
+            "lr": args.lr * args.backbone_lr_ratio,
+        })
+    print(
+        f"[优化] 分组学习率：head={args.lr:g}，"
+        f"backbone={args.lr * args.backbone_lr_ratio:g} "
+        f"(ratio={args.backbone_lr_ratio:g})"
+    )
+    optimizer = torch.optim.AdamW(param_groups, lr=args.lr,
                                   weight_decay=args.weight_decay)
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
         optimizer, mode="min", factor=0.5, patience=3)
@@ -279,7 +355,8 @@ def main():
             train=False, epoch=epoch, timer=timer,
         )
 
-        val_metrics = calculate_metrics(y_val, p_val)
+        val_threshold = select_threshold(y_val, p_val)
+        val_metrics = calculate_metrics(y_val, p_val, threshold=val_threshold)
         scheduler.step(val_loss)
 
         epoch_elapsed = time.perf_counter() - epoch_start
@@ -299,7 +376,9 @@ def main():
         print(
             f"Epoch(val) [{epoch}][{len(val_loader)}]\t"
             f"train_loss: {train_loss:.4f}, val_loss: {val_loss:.4f}, "
-            f"val_auc: {val_metrics['auc']:.4f}, val_sensitivity: {val_metrics['sensitivity']:.4f}"
+            f"val_auc: {val_metrics['auc']:.4f}, "
+            f"val_threshold: {val_threshold:.4f}, "
+            f"val_sensitivity: {val_metrics['sensitivity']:.4f}"
         )
 
         score = val_metrics["auc"]
@@ -310,6 +389,7 @@ def main():
                     "model": model.state_dict(),
                     "epoch": epoch,
                     "best_val_auc": best_auc,
+                    "threshold": float(val_threshold),
                     "model_name": args.model,
                 },
                 best_path,
@@ -332,12 +412,14 @@ def main():
         raise RuntimeError("未能保存有效模型，请检查训练数据和标签。")
     checkpoint = torch.load(best_path, map_location=device)
     model.load_state_dict(checkpoint["model"])
+    threshold = float(checkpoint.get("threshold", 0.5))
 
     test_loss, y_test, p_test = run_epoch(model, test_loader, criterion, None,
                                           device, None, train=False)
-    test_metrics = calculate_metrics(y_test, p_test)
+    test_metrics = calculate_metrics(y_test, p_test, threshold=threshold)
     test_metrics["test_loss"] = test_loss
     test_metrics["best_epoch"] = int(checkpoint["epoch"])
+    test_metrics["threshold"] = threshold
     with open(output_dir / "test_metrics.json", "w", encoding="utf-8") as f:
         json.dump(test_metrics, f, ensure_ascii=False, indent=2)
     pd.DataFrame({"label": y_test, "malignant_probability": p_test}).to_csv(
@@ -345,7 +427,7 @@ def main():
     with open(output_dir / "history.json", "w", encoding="utf-8") as f:
         json.dump(history, f, indent=2)
     save_curves(history, output_dir)
-    save_evaluation(y_test, p_test, output_dir)
+    save_evaluation(y_test, p_test, output_dir, threshold=threshold)
     print("测试集结果：", json.dumps(test_metrics, ensure_ascii=False, indent=2))
     print("实验输出目录：", output_dir.resolve())
 

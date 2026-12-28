@@ -19,10 +19,10 @@ def save_curves(history, output_dir):
         plt.close()
 
 
-def save_evaluation(y_true, y_prob, output_dir):
+def save_evaluation(y_true, y_prob, output_dir, threshold=0.5):
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
-    y_pred = (np.asarray(y_prob) >= 0.5).astype(int)
+    y_pred = (np.asarray(y_prob) >= threshold).astype(int)
     cm = confusion_matrix(y_true, y_pred, labels=[0, 1])
     disp = ConfusionMatrixDisplay(cm, display_labels=["Benign", "Malignant"])
     disp.plot(values_format="d")
