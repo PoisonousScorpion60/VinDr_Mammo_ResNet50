@@ -60,11 +60,14 @@ def build_train_sampler(df, power):
         raise RuntimeError("训练集中缺少某一类别，无法构建过采样权重。")
     class_w = (counts.sum() / (2.0 * counts)) ** power
     label_to_w = {0: float(class_w[0]), 1: float(class_w[1])}
-    sample_w = df["label"].astype(int).map(label_to_w).to_numpy(float)
+    # pandas 在 copy-on-write 模式下会返回只读数组，PyTorch 转 tensor 时会告警，
+    # 这里显式 copy 一份可写数组再构造张量
+    sample_w = np.array(
+        df["label"].astype(int).map(label_to_w).to_numpy(np.float64), copy=True)
     print(f"[过采样] WeightedRandomSampler power={power:g}，"
           f"类别权重 benign={class_w[0]:.4f}, malignant={class_w[1]:.4f}")
     return WeightedRandomSampler(
-        weights=torch.as_tensor(sample_w, dtype=torch.double),
+        weights=torch.from_numpy(sample_w),
         num_samples=len(df),
         replacement=True,
     )

@@ -1,82 +1,137 @@
-Ran terminal command:  cd /root/autodl-tmp/VinDr_Mammo_ResNet50 && ls -dt outputs/torchvision/*/ | head -5 && ls -t outputs/torchvision/*/test_metrics.json | head -3
+基线说明（VinDr-Mammo 二分类 · ResNet50）
+========================================
 
-Ran terminal command:  cd /root/autodl-tmp/VinDr_Mammo_ResNet50 && python - <<'PY'
-import json
-from pathlib import Path
-runs = [
- ("wd1e-4 base", "img512_bs64_wo12_pw1_pf2_ep30_lr0.0001_wd0.0001_val0.1_seed42_pre1_amp1_pat8_aug1_frz0_blr0.1"),
- ("wd1e-3", "img512_bs64_wo12_pw1_pf2_ep30_lr0.0001_wd0.001_val0.1_seed42_pre1_amp1_pat8_aug1_frz0_blr0.1"),
- ("wd1e-2", "img512_bs64_wo12_pw1_pf2_ep30_lr0.0001_wd0.01_val0.1_seed42_pre1_amp1_pat8_aug1_frz0_blr0.1"),
- ("wd1e-2 frz1", "img512_bs64_wo12_pw1_pf2_ep30_lr0.0001_wd0.01_val0.1_seed42_pre1_amp1_pat8_aug1_frz1_blr0.1"),
-]
-for name, d in runs:
-    p = Path("outputs/torchvision")/d
-    if not (p/"test_metrics.json").exists():
-        print(name, "NO RESULT"); continue
-    m = json.load(open(p/"test_metrics.json"))
-    h = json.load(open(p/"history.json"))
-    a = json.load(open(p/"args.json"))
-    print(f"{name:12s} auc={m['auc']:.4f} acc={m['accuracy']:.4f} sens={m['sensitivity']:.4f} spec={m['specificity']:.4f} f1={m['f1']:.4f} thr={m['threshold']:.3f} best_ep={m['best_epoch']} epochs={len(h['train_loss'])} cm={m['confusion_matrix']}")
-    print(f"   wd={a['weight_decay']} frz={a['freeze_backbone']} blr={a['backbone_lr_ratio']} | train_loss {h['train_loss'][0]:.3f}->{h['train_loss'][-1]:.3f} min_val_loss={min(h['val_loss']):.3f}@{h['val_loss'].index(min(h['val_loss']))+1} last_val={h['val_loss'][-1]:.3f}")
-PY
+一、实验口径
+------------
+· 数据：VinDr-Mammo，20,000 张乳腺影像（breast-level_annotations.csv）
+  良性 benign = BI-RADS 1/2/3；恶性 malignant = BI-RADS 4/5；BI-RADS 0 排除。
+  全量：良性 19,012 / 恶性 988，共 5,000 个 study。
+· 划分：官方 test 保持不动；官方 training 按 study_id 用 GroupShuffleSplit(seed=42, val=0.1) 切 train/val。
+  train：14,400 张（恶性 714，4.96%）
+  val  ： 1,600 张（恶性  76，4.75%）
+  test ： 4,000 张（恶性 198，4.95%，1,000 study）
+· 预处理：DICOM -> 512x512 灰度 PNG 离线缓存（prepare_cache.py），训练读取走离线缓存。
+· 阈值口径：阈值在验证集上用 Youden J 选取，随后固定应用到 test；test 只做一次性评估。
+· 耗时口径：data_time = 等下一个 batch 的 CPU 时间；compute_time = GPU 前向+反向+同步时间。
 
-Ran terminal command:  cd /root/autodl-tmp/VinDr_Mammo_ResNet50 && python - <<'PY'
-import json
-from pathlib import Path
-for name in ["img512_bs64_wo12_pw1_pf2_ep30_lr0.0001_wd0.01_val0.1_seed42_pre1_amp1_pat8_aug1_frz0_blr0.1",
-             "img512_bs64_wo12_pw1_pf2_ep30_lr0.0001_wd0.001_val0.1_seed42_pre1_amp1_pat8_aug1_frz0_blr0.1"]:
-    h=json.load(open(Path("outputs/torchvision")/name/"history.json"))
-    print(name.split("wd")[1][:8])
-    print(" train:", [round(x,3) for x in h["train_loss"]])
-    print(" val  :", [round(x,3) for x in h["val_loss"]])
-PY
+二、命令书写规则
+----------------
+命令只列「与 config.py 默认值不同」或「决定实验结论」的参数；
+其余默认参数（image-size 512、lr 1e-4、val-ratio 0.1、seed 42、amp 开启、augment 开启、
+patience 8、backbone-lr-ratio 0.1、freeze 关闭、epochs 30、copy 等）不再写出。
+注：E1–E4 运行时代码尚未引入采样器，现版本复现时需显式写 --sampler-power 0。
 
-Ran terminal command:  cd /root/autodl-tmp/VinDr_Mammo_ResNet50 && python - <<'PY'
-import pandas as pd, numpy as np
-from sklearn.metrics import roc_curve
-d="outputs/torchvision/img512_bs64_wo12_pw1_pf2_ep30_lr0.0001_wd0.01_val0.1_seed42_pre1_amp1_pat8_aug1_frz0_blr0.1/test_predictions.csv"
-df=pd.read_csv(d); y=df.label.values; p=df.malignant_probability.values
-fpr,tpr,thr=roc_curve(y,p)
-print("prob mean", p.mean().round(3), "median", np.median(p).round(3))
-for target in (0.7,0.75,0.8,0.85,0.9):
-    i=np.argmax(tpr>=target)
-    print(f"sens>={target}: thr={thr[i]:.3f} sens={tpr[i]:.3f} spec={1-fpr[i]:.3f}")
-PY
+三、实验结果汇总（官方 test，恶性 198 / 良性 3,802）
+----------------------------------------------------
+| 编号 | 关键配置                                | AUC    | Acc    | Sens   | Spec   | F1     | PR-AUC | 阈值   | best_ep/总ep |
+|------|-----------------------------------------|--------|--------|--------|--------|--------|--------|--------|--------------|
+| E1   | 基线：wd=1e-4，预训练，无采样器          | 0.7701 | 0.628  | 0.737  | 0.622  | 0.164  | —      | 0.193  | 20 / 28      |
+| E2   | wd=1e-3，预训练，无采样器                | 0.7547 | 0.744  | 0.601  | 0.751  | 0.188  | —      | 0.420  | 6 / 14       |
+| E3   | wd=1e-2，预训练，无采样器（当前基线）    | 0.7795 | 0.880  | 0.485  | 0.901  | 0.286  | —      | 0.489  | 9 / 17       |
+| E4   | wd=1e-2，预训练，冻结主干（仅训 fc）     | 0.6477 | 0.635  | 0.566  | 0.638  | 0.133  | —      | 0.466  | 5 / 13       |
+| E5   | wd=1e-2，随机初始化，过采样 power=0.5    | 0.6851 | 0.7220 | 0.5303 | 0.7320 | 0.1589 | 0.1628 | 0.1352 | 11 / 19      |
 
-看了你新跑的三个实验，结果有明显结论：
+注：
+· E1–E4 的输出目录已不在当前磁盘（仅保留 E5），数值来自当时的 test_metrics.json 记录。
+· E5 的输出目录：
+  outputs/torchvision/img512_bs64_wo12_pw1_pf2_ep30_lr0.0001_wd0.01_val0.1_seed42_
+  pre0_amp1_pat8_aug1_smp0.5_frz0_blr0.1
+· 混淆矩阵 [[TP,FN],[FP,TN]]：
+  E1   [[146, 52], [1437, 2365]]
+  E3   [ [96,102], [ 377, 3425]]
+  E4   [[112, 86], [1376, 2426]]
+  E5   [[105, 93], [1019, 2783]]
 
-## 汇总（官方 test，198 例恶性）
+四、各实验命令
+--------------
+E1 基线（wd=1e-4，预训练，无采样器）
+    python train.py --model torchvision --batch-size 64 --workers 12 \
+        --pretrained --sampler-power 0
 
-| 实验 | AUC | Acc | Sens | Spec | F1 | 阈值 | best_ep | 总 ep |
-|---|---|---|---|---|---|---|---|---|
-| 基线 wd=1e-4 | 0.7701 | 0.628 | 0.737 | 0.622 | 0.164 | 0.193 | 20 | 28 |
-| **wd=1e-2** | **0.7795** | **0.880** | 0.485 | **0.901** | **0.286** | **0.489** | 9 | 17 |
-| wd=1e-3 | 0.7547 | 0.744 | 0.601 | 0.751 | 0.188 | 0.420 | 6 | 14 |
-| wd=1e-2 + 冻结主干 | 0.6477 | 0.635 | 0.566 | 0.638 | 0.133 | 0.466 | 5 | 13 |
+E2 wd=1e-3
+    python train.py --model torchvision --batch-size 64 --workers 12 \
+        --pretrained --sampler-power 0 --weight-decay 1e-3
 
-混淆矩阵（`[[TP,FN],[FP,TN]]`）：
-- wd=1e-2：`[[96, 102], [377, 3425]]`
-- 基线：`[[146, 52], [1437, 2365]]`
-- 冻结主干：`[[112, 86], [1376, 2426]]`
+E3 wd=1e-2（当前最好，作为新基线）
+    python train.py --model torchvision --batch-size 64 --workers 12 \
+        --pretrained --sampler-power 0 --weight-decay 1e-2
 
-## 解读
+E4 wd=1e-2 + 冻结主干
+    python train.py --model torchvision --batch-size 64 --workers 12 \
+        --pretrained --sampler-power 0 --weight-decay 1e-2 --freeze-backbone
 
-1. **wd=1e-2 是当前最好的结果**：AUC 略升到 0.7795，准确率、特异度、F1 大幅改善，且阈值从 0.193 回到 0.489（概率校准明显变好）。训练曲线也更健康：`val_loss` 最低 0.587@6，最高只到 0.66，过拟合被有效压制。
-2. **敏感度下降不代表模型变差**：基线是低阈值（0.193）换来的高召回，代价是 1437 个假阳性。wd=1e-2 的 AUC 更高，意味着在同等敏感度下特异度更好。但从测试集 ROC 看工作点（仅供参考，不能在 test 上选阈值）：
-   - sens≈0.80 → thr≈0.23，spec≈0.565
-   - sens≈0.85 → thr≈0.22，spec≈0.527
-   实际阈值应在验证集/OOF 上按目标敏感度选定。
-3. **wd=1e-3 不如 1e-4 和 1e-2**，属于噪声区间内的波动；wd=1e-2 的收益比较扎实。
-4. **冻结主干明显不行**（AUC 0.648）：预训练特征需要微调，`freeze_backbone` 不适合最终模型，只能作为快速基线。
-5. **需要警惕**：验证集只有 76 个恶性，单次划分导致阈值和 AUC 方差很大；且你现在用官方 test 反复比较方案，已经存在测试集过拟合风险。AUC 0.77~0.78 之间 0.01 的差异基本无法区分。
+E5 本次实验（wd=1e-2，随机初始化，过采样 power=0.5）
+    python train.py --model torchvision --batch-size 64 --workers 12 \
+        --weight-decay 1e-2 --sampler-power 0.5
+    （未写 --pretrained，即 USE_PRETRAINED=False，主干随机初始化）
 
-## 建议下一步
+五、E1–E4 分析（历史结论）
+-------------------------
+1. E3（wd=1e-2）为当前最好：AUC 略升到 0.7795，Acc/特异度/F1 大幅改善，阈值从 0.193 回到
+   0.489（概率校准明显变好）。训练曲线更健康：val_loss 最低 0.587@epoch6、最高仅 0.66，
+   过拟合被有效压制。
+2. E3 的 Sens 下降不代表模型变差：E1 是用低阈值（0.193）换召回，代价是 1,437 个假阳性。
+   E3 的 AUC 更高，说明同等敏感度下特异度更好。参考 test ROC 工作点（仅作参考，阈值不可在
+   test 上选）：sens≈0.80 -> thr≈0.23, spec≈0.565；sens≈0.85 -> thr≈0.22, spec≈0.527。
+   实际阈值应在验证集 / OOF 上按目标敏感度选定。
+3. E2（wd=1e-3）介于两者之间（0.7547），AUC 0.75~0.78 之间的差异在 76 例恶性验证集上无法
+   区分，属于噪声区间波动；wd=1e-2 的收益相对扎实。
+4. E4 明显不行（AUC 0.6477）：预训练特征必须微调，冻结主干只能当快速基线，不适合最终模型。
+5. 风险提示：验证集只有 76 例恶性，单次划分的阈值与 AUC 方差很大；用官方 test 反复比较方案
+   已存在测试集过拟合风险。
 
-1. **把 wd=1e-2 + aug + backbone_lr_ratio=0.1 定为新基线**，加 `--exp-tag wd1e2` 固定。
-2. 在它基础上一次只动一个：
-   - `--weight-decay 3e-2` 或 `5e-2`（看是否还能提升校准，注意别欠拟合）；
-   - `--backbone-lr-ratio 0.05`（和 wd=1e-2 组合，看能否进一步降过拟合）。
-3. **最推荐的改进是验证稳定性**：实现按 `study_id` 的 5 折 GroupKFold，用 OOF AUC 和 OOF 预测选阈值；否则现在的超参比较很可能只是在拟合这 76 个验证样本。test 只在最终方案确定后看一次。
-4. 若临床目标定在“高敏感度筛查”，可以在 OOF 上按 **sens ≥ 0.85/0.90** 选阈值，再报告对应特异度和 PPV；这比 Youden J 更符合筛查场景。
+六、E5（本次实验）分析
+----------------------
+【配置与训练过程】
+· 配置：wd=1e-2，预训练=False（随机初始化），augment 开启，backbone_lr_ratio=0.1，
+  过采样 WeightedRandomSampler power=0.5，无类别权重 CE，AMP 开启，batch 64，workers 12。
+· 训练 19 epoch 触发早停（patience=8，best epoch=11）；test 评估最优检查点。
+· 采样器实际分布：类别权重 benign=0.7253 / malignant=3.1755 -> 采样后恶性占比 4.96% -> 18.59%，
+  每 epoch 恶性平均出现约 2,678 次（714 张、平均每张 3.75 次），良性约 11,722 次（每张 0.86 次）。
 
-需要的话我可以帮你：① 加 5 折 GroupKFold 训练模式（每折输出 OOF 预测、统一算 AUC/阈值）；② 把阈值选择策略改成“目标敏感度”参数（如 `--target-sensitivity 0.85`）；③ 加 cosine 调度 / label smoothing。先做哪一个？
+【结果】
+· test AUC 0.6851 / Acc 0.7220 / Sens 0.5303 / Spec 0.7320 / F1 0.1589 / PR-AUC 0.1628，
+  阈值 0.1352，混淆矩阵 [[105,93],[1019,2783]]，PPV(精确率) 9.34%。
+· 相比当前基线 E3：AUC 0.7795 -> 0.6851，Acc 0.880 -> 0.722，Spec 0.901 -> 0.732，
+  F1 0.286 -> 0.159，全面变差；Sens 0.485 -> 0.530 略升但代价是 1,019 假阳性。
+
+【原因诊断】
+1. 数据管线已达标（对应「GPU 等 CPU」问题已解决）：
+   timing_summary — 19 epoch 总耗时 794s（13.2 min），GPU 计算 707.6s，CPU 数据 21.0s；
+   平均 data_time 0.0049 s/iter，每 epoch 数据时间约 1.2s vs 计算 36.9s（占比约 3%），
+   epoch 时间稳定在 41.3~41.4s。离线缓存生效后 CPU 侧不再成为瓶颈。
+   （该进程启动于 OMP_NUM_THREADS 修复之前，日志顶部仍有 2 条 libgomp 告警，但不影响耗时数据。）
+2. 本次是「欠拟合」而不是过拟合：
+   train_loss 几乎不降（0.4846 -> 0.4506，19 epoch 仅降 0.034），val_loss 反而已低到
+   0.20~0.27，val_auc 长期在 0.53~0.64 区间徘徊（0.570/0.580/0.562/0.582/0.562/0.530/
+   0.545/0.592/0.574/0.598/0.637/0.578/0.579/0.612/0.583/0.598/0.601/0.602/0.592）。
+   说明损失被类别不平衡推到了「全预测良性」附近的平坦解，模型几乎没有学到判别性特征。
+   根因：随机初始化 + backbone 学习率 = lr(1e-4) x ratio(0.1) = 1e-5，19 个 epoch 内主干
+   基本没训练起来；14.4k 训练图从零训练 ResNet50 也不满足数据量要求。
+3. 早停信号本身不可靠：验证集只有 76 例恶性，val_auc 抖动 0.53~0.64，best_epoch=11 的
+   0.6374 与第 17 图 epoch 的 best_val_pr_auc 0.1616 并不同步；单次划分下早停会被噪声带偏。
+4. 过采样带来的副作用（校准变差）：
+   power=0.5 把恶性样本每 epoch 重复抽 3.75 次，有效多样性下降，模型输出概率整体右偏；
+   阈值被压到 0.135，最终 3,802 例良性里误报 1,019 例，PPV 仅 9.34%。过采样对「欠拟合 +
+   需大量训练」的场景没有帮助，反而破坏概率校准。
+5. 与 E4 横向对照：从零训练（AUC 0.685）反而好于「预训练 + 冻结主干」（0.648），
+   说明 wd=1e-2 下预训练权重确实有效，但必须微调；E3（预训练 + 微调）仍是目前唯一有效路径。
+
+【结论】
+· E5 属于反向验证实验，不采用；继续以 E3（预训练 + wd=1e-2 + 无采样器）为基线。
+· E5 与 E3 同时改了两个变量（pretrained 关闭、启用过采样），无法单独归因，结论仅到
+  「该组合不可行」为止。
+
+七、下一步建议
+--------------
+1. 单变量验证，先回到 E3 基线：
+   a) 只加过采样：--pretrained --weight-decay 1e-2 --sampler-power 0.5
+   b) 只去预训练（需同时把 backbone-lr-ratio 提高，如 --backbone-lr-ratio 1.0）：
+      --weight-decay 1e-2 --backbone-lr-ratio 1.0
+2. 在 E3 基础上继续调参，一次只动一个：
+   · --weight-decay 3e-2 / 5e-2（看压过拟合是否还能提升，注意别欠拟合）
+   · --backbone-lr-ratio 0.05（与 wd=1e-2 组合，进一步抑制过拟合）
+3. 优先解决验证不稳定的问题：实现按 study_id 的 5 折 GroupKFold，用 OOF AUC 与 OOF 预测
+   统一选阈值；否则超参比较很可能只是在拟合这 76 例验证样本。test 只在最终方案确定后看一次。
+4. 若临床目标是高敏感度筛查，在 OOF 上按 sens >= 0.85/0.90 选阈值，报告对应特异度与 PPV，
+   这比 Youden J 更符合筛查场景。
