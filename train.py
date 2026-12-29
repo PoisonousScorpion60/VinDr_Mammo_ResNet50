@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import torch
 from torch import nn
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, WeightedRandomSampler
 from sklearn.model_selection import GroupShuffleSplit
 
 from config import *
@@ -47,8 +47,26 @@ def make_splits(df, validation_ratio, seed):
     return train_df, val_df, official_test
 
 
+def build_train_sampler(df, power):
+    """逆频加权过采样采样器：power 越大恶性样本被抽到的概率越高。"""
+    counts = df["label"].value_counts().reindex([0, 1], fill_value=0).to_numpy(float)
+    if np.any(counts == 0):
+        raise RuntimeError("训练集中缺少某一类别，无法构建过采样权重。")
+    class_w = (counts.sum() / (2.0 * counts)) ** power
+    label_to_w = {0: float(class_w[0]), 1: float(class_w[1])}
+    sample_w = df["label"].astype(int).map(label_to_w).to_numpy(float)
+    print(f"[过采样] WeightedRandomSampler power={power:g}，"
+          f"类别权重 benign={class_w[0]:.4f}, malignant={class_w[1]:.4f}")
+    return WeightedRandomSampler(
+        weights=torch.as_tensor(sample_w, dtype=torch.double),
+        num_samples=len(df),
+        replacement=True,
+    )
+
+
 def make_loader(df, image_index, shuffle, cache_dir=None, drop_last=False,
-                augment=False, persistent_workers=None, prefetch_factor=None):
+                augment=False, persistent_workers=None, prefetch_factor=None,
+                sampler=None):
     dataset = VinDrMammoDataset(df, image_index, IMAGE_SIZE, cache_dir=cache_dir,
                                 augment=augment)
     if persistent_workers is None:
@@ -60,10 +78,14 @@ def make_loader(df, image_index, shuffle, cache_dir=None, drop_last=False,
         # 常驻 worker 避免每个 epoch 重新 fork；prefetch 让 CPU 提前准备下一批
         loader_kwargs["persistent_workers"] = bool(persistent_workers)
         loader_kwargs["prefetch_factor"] = int(prefetch_factor)
+    if sampler is not None:
+        # 使用自定义采样器时不能同时开启 shuffle
+        shuffle = False
     return DataLoader(
         dataset,
         batch_size=BATCH_SIZE,
         shuffle=shuffle,
+        sampler=sampler,
         num_workers=NUM_WORKERS,
         pin_memory=torch.cuda.is_available(),
         drop_last=drop_last,
@@ -154,6 +176,13 @@ def main():
         help="训练集是否启用在线数据增强",
     )
     parser.add_argument(
+        "--sampler-power",
+        type=float,
+        default=SAMPLER_POWER,
+        help="恶性类过采样强度：0 关闭（改用类别权重 CE），>0 启用 WeightedRandomSampler，"
+             "1.0 为完全 1:1 平衡，0.5 为温和过采样",
+    )
+    parser.add_argument(
         "--freeze-backbone",
         action=argparse.BooleanOptionalAction,
         default=FREEZE_BACKBONE,
@@ -192,6 +221,7 @@ def main():
         f"_amp{int(args.amp)}"
         f"_pat{args.patience}"
         f"_aug{int(args.augment)}"
+        f"_smp{args.sampler_power:g}"
         f"_frz{int(args.freeze_backbone)}"
         f"_blr{args.backbone_lr_ratio:g}"
     )
@@ -269,9 +299,13 @@ def main():
         "persistent_workers": args.persistent_workers,
         "prefetch_factor": args.prefetch_factor,
     }
+    if args.sampler_power < 0:
+        raise ValueError("--sampler-power 不能为负数。")
+    train_sampler = (build_train_sampler(train_df, args.sampler_power)
+                     if args.sampler_power > 0 else None)
     train_loader = make_loader(train_df, image_index, True, cache_dir,
                                drop_last=True, augment=args.augment,
-                               **loader_extra)
+                               sampler=train_sampler, **loader_extra)
     val_loader = make_loader(val_df, image_index, False, cache_dir, **loader_extra)
     test_loader = make_loader(test_df, image_index, False, cache_dir, **loader_extra)
 
@@ -285,13 +319,18 @@ def main():
         model = build_torchvision(num_classes=2, pretrained=args.pretrained)
     model.to(device)
 
-    # 使用训练集类别权重缓解类别不平衡
+    # 类别不平衡处理二选一：采样器已做过采样时不再叠加类别权重，避免双重补偿
     counts = train_df["label"].value_counts().reindex([0, 1], fill_value=0).values
     if np.any(counts == 0):
         raise RuntimeError("训练集中缺少某一类别，无法进行有效二分类训练。")
-    class_weights = len(train_df) / (2.0 * counts)
-    criterion = nn.CrossEntropyLoss(
-        weight=torch.tensor(class_weights, dtype=torch.float32, device=device))
+    if train_sampler is not None:
+        criterion = nn.CrossEntropyLoss()
+        print("[过采样] 已启用 WeightedRandomSampler，CrossEntropyLoss 使用无类别权重")
+    else:
+        class_weights = len(train_df) / (2.0 * counts)
+        criterion = nn.CrossEntropyLoss(
+            weight=torch.tensor(class_weights, dtype=torch.float32, device=device))
+        print(f"[优化] 未启用过采样，CrossEntropyLoss 使用类别权重：{class_weights}")
     if args.freeze_backbone:
         frozen = 0
         for name, param in model.named_parameters():
@@ -333,6 +372,8 @@ def main():
     history = {
         "train_loss": [],
         "val_loss": [],
+        "val_auc": [],
+        "val_pr_auc": [],
         "data_time": [],
         "compute_time": [],
         "epoch_time": [],
@@ -369,6 +410,8 @@ def main():
 
         history["train_loss"].append(train_loss)
         history["val_loss"].append(val_loss)
+        history["val_auc"].append(float(val_metrics["auc"]))
+        history["val_pr_auc"].append(float(val_metrics["pr_auc"]))
         history["data_time"].append(stats["epoch_data_time"])
         history["compute_time"].append(stats["epoch_compute_time"])
         history["epoch_time"].append(stats["epoch_elapsed"])
@@ -377,6 +420,7 @@ def main():
             f"Epoch(val) [{epoch}][{len(val_loader)}]\t"
             f"train_loss: {train_loss:.4f}, val_loss: {val_loss:.4f}, "
             f"val_auc: {val_metrics['auc']:.4f}, "
+            f"val_pr_auc: {val_metrics['pr_auc']:.4f}, "
             f"val_threshold: {val_threshold:.4f}, "
             f"val_sensitivity: {val_metrics['sensitivity']:.4f}"
         )
@@ -389,6 +433,7 @@ def main():
                     "model": model.state_dict(),
                     "epoch": epoch,
                     "best_val_auc": best_auc,
+                    "best_val_pr_auc": float(val_metrics["pr_auc"]),
                     "threshold": float(val_threshold),
                     "model_name": args.model,
                 },
@@ -420,6 +465,8 @@ def main():
     test_metrics["test_loss"] = test_loss
     test_metrics["best_epoch"] = int(checkpoint["epoch"])
     test_metrics["threshold"] = threshold
+    if "best_val_pr_auc" in checkpoint:
+        test_metrics["best_val_pr_auc"] = float(checkpoint["best_val_pr_auc"])
     with open(output_dir / "test_metrics.json", "w", encoding="utf-8") as f:
         json.dump(test_metrics, f, ensure_ascii=False, indent=2)
     pd.DataFrame({"label": y_test, "malignant_probability": p_test}).to_csv(

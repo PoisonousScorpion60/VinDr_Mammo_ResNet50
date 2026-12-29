@@ -28,6 +28,9 @@ USE_AMP = True
 EARLY_STOPPING_PATIENCE = 8
 # 训练集在线数据增强（仅 train loader 生效）
 AUGMENT = True
+# 少数类（恶性）过采样强度：0 关闭（保留类别权重 CE）；>0 使用 WeightedRandomSampler
+# 权重按 (总样本数 / (2 * 类样本数)) ** power 计算：1.0 完全 1:1 平衡，0.5 为温和过采样
+SAMPLER_POWER = 0.5
 # 冻结主干，仅训练分类头；以及主干相对分类头的学习率倍率（分组学习率）
 FREEZE_BACKBONE = False
 BACKBONE_LR_RATIO = 0.1

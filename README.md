@@ -79,19 +79,28 @@ python train.py --model torchvision --epochs 30 --batch-size 8 --image-size 512 
 
 ## 8. 类别不平衡
 
-训练时根据训练集类别频数计算 CrossEntropyLoss 类别权重。报告结果时不要只看 Accuracy，应同时关注 Sensitivity、Specificity、F1 和 ROC-AUC。
+原始数据中 BI-RADS 4/5（恶性组）仅占约 5%，项目提供两种互斥的过采样补偿方式（只作用于训练集，val/test 保持原始分布）：
+
+默认使用逆频加权采样器 `WeightedRandomSampler`，`--sampler-power` 控制强度：
+
+- `--sampler-power 0`：关闭采样器，CrossEntropyLoss 使用逆频类别权重（旧基线行为）
+- `--sampler-power 0.5`（默认）：温和过采样，恶性占比提升到约 18%
+- `--sampler-power 1.0`：完全 1:1 平衡，样本少时容易过拟合
+
+启用采样器时 CrossEntropyLoss 自动改为无类别权重，避免双重补偿。**不要**复制或原地修改原始 DICOM 做离线过采样，否则会破坏按 `study_id` 的防泄漏划分。报告结果时不要只看 Accuracy，应同时关注 Sensitivity、Specificity、F1、ROC-AUC 和 **PR-AUC**（正类稀少时比 ROC-AUC 更能反映少数类表现）。
 
 ## 9. 输出文件
 
 每种模型分别保存在 `outputs/<model>/`：
 
 - `best_model.pth`：验证集 AUC 最优权重
-- `test_metrics.json`：测试集评价指标
+- `test_metrics.json`：测试集评价指标（含 `auc`、`pr_auc`）
 - `test_predictions.csv`：测试集标签与恶性概率
-- `history.json`：训练/验证损失记录
+- `history.json`：训练/验证损失、验证集 AUC / PR-AUC 记录
 - `loss_curve.png`
 - `confusion_matrix.png`
 - `roc_curve.png`
+- `pr_curve.png`
 
 ## 10. 重要限制与注意事项
 

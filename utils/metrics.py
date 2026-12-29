@@ -1,7 +1,7 @@
 import numpy as np
 from sklearn.metrics import (accuracy_score, precision_score, recall_score,
-                             f1_score, roc_auc_score, confusion_matrix,
-                             roc_curve)
+                             f1_score, roc_auc_score, average_precision_score,
+                             confusion_matrix, roc_curve)
 
 
 def select_threshold(y_true, y_prob):
@@ -34,9 +34,13 @@ def calculate_metrics(y_true, y_prob, threshold=0.5):
     specificity = tn / (tn + fp) if (tn + fp) else 0.0
     sensitivity = tp / (tp + fn) if (tp + fn) else 0.0
     try:
-        auc = roc_auc_score(y_true, y_prob) if len(np.unique(y_true)) == 2 else float("nan")
+        both_classes = len(np.unique(y_true)) == 2
+        auc = roc_auc_score(y_true, y_prob) if both_classes else float("nan")
+        # PR-AUC 使用 AP（average_precision_score），避免梯形积分对 PR 曲线的插值偏差
+        pr_auc = average_precision_score(y_true, y_prob) if both_classes else float("nan")
     except ValueError:
         auc = float("nan")
+        pr_auc = float("nan")
     return {
         "accuracy": accuracy_score(y_true, y_pred),
         "precision": precision_score(y_true, y_pred, zero_division=0),
@@ -45,5 +49,6 @@ def calculate_metrics(y_true, y_prob, threshold=0.5):
         "specificity": specificity,
         "f1": f1_score(y_true, y_pred, zero_division=0),
         "auc": auc,
+        "pr_auc": pr_auc,
         "confusion_matrix": cm.tolist(),
     }

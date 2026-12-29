@@ -36,7 +36,7 @@ def save_evaluation(y_true, y_prob, output_dir, threshold=0.5):
     plt.close()
 
     if len(set(np.asarray(y_true).tolist())) == 2:
-        from sklearn.metrics import roc_curve, auc
+        from sklearn.metrics import roc_curve, auc, precision_recall_curve, average_precision_score
         fpr, tpr, _ = roc_curve(y_true, y_prob)
         score = auc(fpr, tpr)
         plt.figure()
@@ -47,4 +47,16 @@ def save_evaluation(y_true, y_prob, output_dir, threshold=0.5):
         plt.legend(loc="lower right")
         plt.tight_layout()
         plt.savefig(output_dir / "roc_curve.png", dpi=200)
+        plt.close()
+
+        recall, precision, _ = precision_recall_curve(y_true, y_prob)
+        ap = average_precision_score(y_true, y_prob)
+        plt.figure()
+        plt.plot(recall, precision, label=f"PR-AUC (AP) = {ap:.4f}")
+        plt.xlabel("Recall (Sensitivity)")
+        plt.ylabel("Precision")
+        plt.ylim(0, 1.05)
+        plt.legend(loc="lower left")
+        plt.tight_layout()
+        plt.savefig(output_dir / "pr_curve.png", dpi=200)
         plt.close()
