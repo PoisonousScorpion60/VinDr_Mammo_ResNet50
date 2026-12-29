@@ -24,6 +24,11 @@ from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
+# 必须在 import numpy/ pandas 之前执行，避免子进程继承 OMP_NUM_THREADS=0 导致 libgomp 告警
+from utils.env import sanitize_thread_env
+
+sanitize_thread_env(default_threads=1)
+
 import pandas as pd
 from PIL import Image
 from tqdm import tqdm

@@ -4,6 +4,12 @@ import time
 import random
 from pathlib import Path
 
+# 必须在 import numpy/torch 之前执行：修正平台注入的 OMP_NUM_THREADS=0（libgomp 非法值），
+# 否则每个 DataLoader worker 都会打印 libgomp 告警并回退为占满全部 CPU 核。
+from utils.env import sanitize_thread_env
+
+sanitize_thread_env(default_threads=1)
+
 import numpy as np
 import pandas as pd
 import torch
@@ -64,6 +70,11 @@ def build_train_sampler(df, power):
     )
 
 
+def _init_worker(_worker_id):
+    """worker 进程内单线程运行，避免 OpenMP/BLAS 线程与多进程预取互相争抢 CPU。"""
+    torch.set_num_threads(1)
+
+
 def make_loader(df, image_index, shuffle, cache_dir=None, drop_last=False,
                 augment=False, persistent_workers=None, prefetch_factor=None,
                 sampler=None):
@@ -81,6 +92,8 @@ def make_loader(df, image_index, shuffle, cache_dir=None, drop_last=False,
     if sampler is not None:
         # 使用自定义采样器时不能同时开启 shuffle
         shuffle = False
+    if NUM_WORKERS > 0:
+        loader_kwargs["worker_init_fn"] = _init_worker
     return DataLoader(
         dataset,
         batch_size=BATCH_SIZE,
