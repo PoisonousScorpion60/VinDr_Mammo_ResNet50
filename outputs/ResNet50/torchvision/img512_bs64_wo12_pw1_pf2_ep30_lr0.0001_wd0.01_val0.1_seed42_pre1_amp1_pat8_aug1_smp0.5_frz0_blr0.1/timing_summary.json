@@ -1,0 +1,12 @@
+{
+  "completed_epochs": 18,
+  "target_epochs": 30,
+  "completed_iters": 4050,
+  "stopped_early": true,
+  "cpu_data_elapsed_sec": 23.487048894166946,
+  "gpu_compute_elapsed_sec": 1059.8739247471094,
+  "total_elapsed_sec": 1179.3202489688993,
+  "avg_epoch_sec": 65.5177916093833,
+  "avg_iter_sec": 0.2674965367015497,
+  "avg_data_time_sec": 0.005799271331893073
+}

@@ -1,17 +1,19 @@
+# Python 字节码与临时文件
 __pycache__/
 *.py[cod]
 *.tmp
 
+# 编辑器配置
 .vscode/
 
-# 训练产物与模型权重
-outputs/
+# 模型权重（体积较大，默认不纳入版本控制）
 *.pth
 *.pt
+# outputs/   # 如需忽略整个输出目录，取消本行注释
 
-# 离线预处理缓存（体积大，可由 prepare_cache.py 重新生成）
-vindr_cache/
-*.png
+# 离线预处理缓存（可由 prepare_cache.py 重新生成，按需开启忽略）
+# vindr_cache/
+# *.png
 
-# 每一次训练的日志
-train.log
+# 训练日志（当前保留入库；如需忽略，取消本行注释）
+# train.log
