@@ -155,14 +155,7 @@ def main():
     parser.add_argument("--output", type=str, default=str(OUTPUT_ROOT))
     parser.add_argument(
         "--model",
-        choices=[
-            "ResNet50",
-            "ResNeXt50",
-            "ConvNeXt-Tiny",
-            "DenseNet121",
-            "EfficientNet-B0",
-            "Swin-Tiny"
-        ],
+        choices=["ResNet50"],
         default=MODEL,
         help="网络结构"
     )
@@ -348,7 +341,7 @@ def main():
     if device.type == "cuda":
         torch.backends.cudnn.benchmark = True
     print("运行设备：", device)
-    if args.model == "custom":
+    if args.model_source == "custom":
         model = build_custom(num_classes=2, pretrained=args.pretrained)
     else:
         model = build_torchvision(num_classes=2, pretrained=args.pretrained)
@@ -470,7 +463,8 @@ def main():
                     "best_val_auc": best_auc,
                     "best_val_pr_auc": float(val_metrics["pr_auc"]),
                     "threshold": float(val_threshold),
-                    "MODEL_SOURCE": args.model,
+                    "model": args.model,
+                    "model_source": args.model_source,
                 },
                 best_path,
             )

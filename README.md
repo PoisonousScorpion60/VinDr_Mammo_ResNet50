@@ -49,13 +49,13 @@ pip install -r requirements.txt
 自定义 ResNet50：
 
 ```bash
-python train.py --model custom --epochs 30 --batch-size 8 --image-size 512 --workers 4
+python train.py --model ResNet50 --model-source custom --epochs 30 --batch-size 8 --image-size 512 --workers 4
 ```
 
 torchvision ResNet50：
 
 ```bash
-python train.py --model torchvision --epochs 30 --batch-size 8 --image-size 512 --workers 4
+python train.py --model ResNet50 --model-source torchvision --epochs 30 --batch-size 8 --image-size 512 --workers 4
 ```
 
 显存不足时可将 batch size 调低，例如 `--batch-size 2`。需要 ImageNet 预训练权重时，在 torchvision 版本命令后增加 `--pretrained`。自定义版本目前不支持自动加载预训练权重。
