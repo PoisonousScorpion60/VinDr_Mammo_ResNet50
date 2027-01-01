@@ -49,16 +49,18 @@ pip install -r requirements.txt
 自定义 ResNet50：
 
 ```bash
-python train.py --model ResNet50 --model-source custom --epochs 30 --batch-size 8 --image-size 512 --workers 4
+python train.py --model ResNet50 --model-source custom --epochs 30 --batch-size 8 --image-size 512 --workers 4 --no-pretrained
 ```
 
 torchvision ResNet50：
 
 ```bash
-python train.py --model ResNet50 --model-source torchvision --epochs 30 --batch-size 8 --image-size 512 --workers 4
+python train.py --model ResNet50 --model-source torchvision --epochs 30 --batch-size 64 --image-size 512 --workers 12 --pretrained --weight-decay 0.01 --sampler-power 0.5 --backbone-lr-ratio 0.1
 ```
 
-显存不足时可将 batch size 调低，例如 `--batch-size 2`。需要 ImageNet 预训练权重时，在 torchvision 版本命令后增加 `--pretrained`。自定义版本目前不支持自动加载预训练权重。
+当前 `config.py` 默认使用验证集表现最好的 torchvision 配置。显存不足时可将 batch size 调低，例如 `--batch-size 32`。自定义版本不支持自动加载预训练权重。
+
+本机完整缓存的固定划分实验中，该配置第 10 轮取得最高验证 AUC 0.7687（验证 PR-AUC 0.3045），随后按验证 AUC 保存 checkpoint。官方 test 集仅用于最终评价：AUC 0.7455、PR-AUC 0.3667、敏感度 0.4545、特异度 0.9087。完整训练控制台输出保存在对应 `outputs/ResNet50/torchvision/` 实验目录的 `train.log`。
 
 ## 6. 数据划分与防泄漏
 

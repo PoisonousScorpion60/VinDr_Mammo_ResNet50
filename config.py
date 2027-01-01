@@ -11,20 +11,20 @@ OUTPUT_ROOT = Path("/root/autodl-tmp/VinDr_Mammo_ResNet50/outputs")
 CACHE_ROOT = Path("/root/autodl-tmp/vindr_cache")
 
 MODEL = "ResNet50"  # ResNet50（基础基线）, ResNeXt50（重点对照）, ConvNeXt-Tiny（重点对照）, DenseNet121（特征复用对照）, EfficientNet-B0（轻量化对照）, Swin-Tiny（Transformer 对照）
-MODEL_SOURCE = "custom"  # custom 或 torchvision
+MODEL_SOURCE = "torchvision"  # custom 或 torchvision
 IMAGE_SIZE = 512
-BATCH_SIZE = 8
+BATCH_SIZE = 64
 # DataLoader 进程数：建议设为可用 CPU 核数（不要超过实际核数，见 nproc / cgroup 配额）
-NUM_WORKERS = 4
+NUM_WORKERS = 12
 # 缓存后单样本读取很轻，保持 worker 常驻并预取，避免每个 epoch 重启进程与 GPU 空等
 PERSISTENT_WORKERS = True
 PREFETCH_FACTOR = 2
 EPOCHS = 30
 LEARNING_RATE = 1e-4
-WEIGHT_DECAY = 1e-4
+WEIGHT_DECAY = 1e-2
 VALIDATION_RATIO = 0.10
 RANDOM_SEED = 42
-USE_PRETRAINED = False
+USE_PRETRAINED = True
 USE_AMP = True
 EARLY_STOPPING_PATIENCE = 8
 # 训练集在线数据增强（仅 train loader 生效）
