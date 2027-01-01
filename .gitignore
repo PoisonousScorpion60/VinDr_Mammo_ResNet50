@@ -2,6 +2,9 @@ __pycache__/
 *.py[cod]
 *.tmp
 
+.vscode/
+*.json
+
 # 训练产物与模型权重
 outputs/
 *.pth
