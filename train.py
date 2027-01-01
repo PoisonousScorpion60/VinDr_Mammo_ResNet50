@@ -463,7 +463,7 @@ def main():
                     "best_val_auc": best_auc,
                     "best_val_pr_auc": float(val_metrics["pr_auc"]),
                     "threshold": float(val_threshold),
-                    "model": args.model,
+                    "architecture": args.model,
                     "model_source": args.model_source,
                 },
                 best_path,
