@@ -2,6 +2,17 @@
 
 本项目针对 VinDr-Mammo 的乳腺级别 BI-RADS 标签进行单张 DICOM 影像二分类，提供自定义 ResNet50 与 torchvision ResNet50 两种实现。
 
+## 本次 ResNet50 排查与调优记录
+
+修复以下关键问题后，才得到当前保留的最优实验结果：
+
+1. **模型来源参数没有生效。** 旧入口拿 `ResNet50` 网络名去判断是否等于 `custom`，使 `--model-source` 无法正确控制模型构建。现在按 `--model-source` 选择 torchvision 或 custom，并把来源写入 checkpoint。
+2. **checkpoint 元数据覆盖了模型权重字段。** 保存结构名时误用了 `model` 键，训练结束回载时因此失败。现用独立的 `architecture` 字段记录结构，`model` 保持为完整 state dict；本次运行已成功回载并完成测试评价。
+3. **从零初始化和类别不平衡拖累基线。** 对比后采用 torchvision ImageNet 预训练权重；训练集使用 0.5 强度温和过采样，并保持损失函数无类别权重，避免重复补偿。配合 512 输入、batch 64、`weight_decay=0.01`、在线增强和主干学习率倍率 0.1。
+4. **实验选择必须隔离官方 test 集。** train/validation/test 按 `study_id` 分组且互不交叉；模型按 validation AUC 保存，test 仅用于最终评价。
+
+本次固定划分、seed 42 的 best checkpoint 来自第 10 轮：验证 AUC **0.7898**、验证 PR-AUC **0.3267**。官方 test 结果为 AUC **0.7573**、PR-AUC **0.3286**、敏感度 **0.6465**、特异度 **0.7346**。当前结果目录保留模型权重、参数、训练历史、测试预测、指标图表，以及完整控制台日志 `console.log`。
+
 ## 1. 标签定义
 
 - BI-RADS 1、2、3：0（良性）
@@ -60,7 +71,7 @@ python train.py --model ResNet50 --model-source torchvision --epochs 30 --batch-
 
 当前 `config.py` 默认使用验证集表现最好的 torchvision 配置。显存不足时可将 batch size 调低，例如 `--batch-size 32`。自定义版本不支持自动加载预训练权重。
 
-本机完整缓存的固定划分实验中，该配置第 10 轮取得最高验证 AUC 0.7687（验证 PR-AUC 0.3045），随后按验证 AUC 保存 checkpoint。官方 test 集仅用于最终评价：AUC 0.7455、PR-AUC 0.3667、敏感度 0.4545、特异度 0.9087。完整训练控制台输出保存在对应 `outputs/ResNet50/torchvision/` 实验目录的 `train.log`。
+本次保留的固定划分实验按验证 AUC 选择 checkpoint；实际指标和本次排查修复记录见本文开头。完整控制台输出保存在本目录的 `console.log`。
 
 ## 6. 数据划分与防泄漏
 
