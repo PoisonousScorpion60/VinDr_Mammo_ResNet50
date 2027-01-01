@@ -153,7 +153,26 @@ def main():
     )
 
     parser.add_argument("--output", type=str, default=str(OUTPUT_ROOT))
-    parser.add_argument("--model", choices=["custom", "torchvision"], default=MODEL_NAME)
+    parser.add_argument(
+        "--model",
+        choices=[
+            "ResNet50",
+            "ResNeXt50",
+            "ConvNeXt-Tiny",
+            "DenseNet121",
+            "EfficientNet-B0",
+            "Swin-Tiny"
+        ],
+        default=MODEL,
+        help="网络结构"
+    )
+
+    parser.add_argument(
+        "--model-source",
+        choices=["custom", "torchvision"],
+        default=MODEL_SOURCE,
+        help="模型来源：custom（自定义实现）或 torchvision（官方预训练模型）"
+    )
     parser.add_argument("--image-size", type=int, default=IMAGE_SIZE)
     parser.add_argument("--batch-size", type=int, default=BATCH_SIZE)
     parser.add_argument("--workers", type=int, default=NUM_WORKERS)
@@ -244,7 +263,7 @@ def main():
     if args.exp_tag:
         run_name = f"{run_name}_{args.exp_tag}"
 
-    output_dir = Path(args.output) / args.model / run_name
+    output_dir = Path(args.output) / args.model / args.model_source / run_name
     output_dir.mkdir(parents=True, exist_ok=True)
 
     args_dict = vars(args).copy()
@@ -451,7 +470,7 @@ def main():
                     "best_val_auc": best_auc,
                     "best_val_pr_auc": float(val_metrics["pr_auc"]),
                     "threshold": float(val_threshold),
-                    "model_name": args.model,
+                    "MODEL_SOURCE": args.model,
                 },
                 best_path,
             )

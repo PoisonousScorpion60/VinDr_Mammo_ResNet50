@@ -10,7 +10,8 @@ OUTPUT_ROOT = Path("/root/autodl-tmp/VinDr_Mammo_ResNet50/outputs")
 # 原始 DICOM 约 338GB；缓存约 2-4GB，训练读取快约 100 倍，且便于跨实例迁移。
 CACHE_ROOT = Path("/root/autodl-tmp/vindr_cache")
 
-MODEL_NAME = "custom"  # custom 或 torchvision
+MODEL = "ResNet50"  # ResNet50（基础基线）, ResNeXt50（重点对照）, ConvNeXt-Tiny（重点对照）, DenseNet121（特征复用对照）, EfficientNet-B0（轻量化对照）, Swin-Tiny（Transformer 对照）
+MODEL_SOURCE = "custom"  # custom 或 torchvision
 IMAGE_SIZE = 512
 BATCH_SIZE = 8
 # DataLoader 进程数：建议设为可用 CPU 核数（不要超过实际核数，见 nproc / cgroup 配额）
